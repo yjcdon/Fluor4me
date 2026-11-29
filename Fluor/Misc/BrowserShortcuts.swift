@@ -3,40 +3,59 @@ import Carbon.HIToolbox
 import IOKit.hidsystem
 import os.log
 
-/// Handles the built-in keyboard's Chrome shortcuts while Chrome is active.
-final class ChromeShortcuts {
-    static let chromeID = "com.google.Chrome"
+/// Handles F4 and F5 while a supported browser is active.
+final class BrowserShortcuts {
+    private enum Browser: String {
+        case chrome = "com.google.Chrome"
+        case egoLite = "com.citrolabs.ego.lite"
+
+        var addressBarClasses: Set<String> {
+            self == .egoLite ? ["OmniboxViewViews", "EgoOmniboxViewViews"] : ["OmniboxViewViews"]
+        }
+    }
+
+    /// Identifies the browser apps that support selection and tab shortcuts.
+    static func supports(_ bundleID: String?) -> Bool {
+        Browser(rawValue: bundleID ?? "") != nil
+    }
 
     private typealias KeyMapping = [String: UInt64]
     private static let mappingKey = "UserKeyMapping" as CFString
-    private static let shortcutQueue = DispatchQueue(label: "com.yjcdon.Fluor4me.chromeShortcuts")
+    private static let shortcutQueue = DispatchQueue(label: "com.yjcdon.Fluor4me.browserShortcuts")
     private static let shortcutSlot = DispatchSemaphore(value: 1)
     private static let sourceKey = "HIDKeyboardModifierMappingSrc"
     private static let destinationKey = "HIDKeyboardModifierMappingDst"
 
     private struct Shortcut {
-        let keyCode: Int
+        let standardKeyCode: Int
+        let mappedKeyCode: Int
         let mapping: KeyMapping
         let recoveryKey: String
         let run: (NSRunningApplication, DispatchTime) -> Void
     }
 
+    // Retain the recovery keys so upgrades can remove mappings left by older builds.
     private static let shortcuts = [
-        Shortcut(keyCode: kVK_F18, mapping: [sourceKey: 0xC00000221, destinationKey: 0x70000006D],
+        Shortcut(standardKeyCode: kVK_F4, mappedKeyCode: kVK_F18,
+                 mapping: [sourceKey: 0xC00000221, destinationKey: 0x70000006D],
                  recoveryKey: "ChromeF4MappingNeedsCleanup", run: openSelection), // Spotlight.
-        Shortcut(keyCode: kVK_F19, mapping: [sourceKey: 0xC000000CF, destinationKey: 0x70000006E],
+        Shortcut(standardKeyCode: kVK_F5, mappedKeyCode: kVK_F19,
+                 mapping: [sourceKey: 0xC000000CF, destinationKey: 0x70000006E],
                  recoveryKey: "ChromeF5MappingNeedsCleanup", run: duplicateTab) // Dictation.
     ]
 
     // Services borrow the client connection, including when used to restore a mapping.
     private lazy var hidClient = IOHIDEventSystemClientCreateSimpleClient(nil)
     private var tap: CFMachPort?
+    private var isActive = false
     private var keyboard: IOHIDServiceClient?
     private var mappedShortcuts: [Shortcut] = []
 
-    /// Installs the available shortcuts while preserving existing mappings for the same keys.
+    /// Listens for standard function keys and installs any available built-in keyboard mappings.
     func activate() {
-        guard keyboard == nil, AXIsProcessTrusted(), installEventTap(), let service = findKeyboard() else { return }
+        guard AXIsProcessTrusted(), installEventTap() else { return }
+        isActive = true
+        guard keyboard == nil, let service = findKeyboard() else { return }
 
         let mappings = readMappings(on: service)
         let available = Self.shortcuts.filter { shortcut in
@@ -51,12 +70,13 @@ final class ChromeShortcuts {
             mappedShortcuts = available
         } else {
             for shortcut in available { UserDefaults.standard.removeObject(forKey: shortcut.recoveryKey) }
-            os_log("Could not enable Chrome shortcut mappings", type: .error)
+            os_log("Could not enable browser shortcut mappings", type: .error)
         }
     }
 
-    /// Removes Fluor's mappings while preserving the keyboard's other mappings.
+    /// Stops handling shortcuts and removes Fluor's mappings without changing the keyboard's other mappings.
     func deactivate() {
+        isActive = false
         guard let service = keyboard else { return }
         let mappings = readMappings(on: service)
         let owned = mappedShortcuts.map(\.mapping)
@@ -67,7 +87,7 @@ final class ChromeShortcuts {
             for shortcut in mappedShortcuts { UserDefaults.standard.removeObject(forKey: shortcut.recoveryKey) }
             mappedShortcuts = []
         } else {
-            os_log("Could not remove Chrome shortcut mappings", type: .error)
+            os_log("Could not remove browser shortcut mappings", type: .error)
         }
     }
 
@@ -103,7 +123,7 @@ final class ChromeShortcuts {
             eventsOfInterest: mask,
             callback: { _, type, event, context in
                 guard let context = context else { return Unmanaged.passUnretained(event) }
-                let shortcuts = Unmanaged<ChromeShortcuts>.fromOpaque(context).takeUnretainedValue()
+                let shortcuts = Unmanaged<BrowserShortcuts>.fromOpaque(context).takeUnretainedValue()
                 return shortcuts.handleEvent(type: type, event: event)
             },
             userInfo: Unmanaged.passUnretained(self).toOpaque()
@@ -120,31 +140,38 @@ final class ChromeShortcuts {
             if let tap = tap { CGEvent.tapEnable(tap: tap, enable: true) }
             return Unmanaged.passUnretained(event)
         }
-        let keyCode = Int(event.getIntegerValueField(.keyboardEventKeycode))
-        guard let shortcut = mappedShortcuts.first(where: { $0.keyCode == keyCode }),
-              let chrome = NSWorkspace.shared.frontmostApplication,
-              chrome.bundleIdentifier == Self.chromeID else {
+        guard isActive, let shortcut = shortcut(for: event),
+              let browser = NSWorkspace.shared.frontmostApplication, Self.supports(browser.bundleIdentifier) else {
             return Unmanaged.passUnretained(event)
         }
         if type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
-            Self.enqueue(shortcut, in: chrome)
+            Self.enqueue(shortcut, in: browser)
         }
         return nil
     }
 
-    /// Accepts one Chrome shortcut at a time. Busy presses are discarded at the event tap.
-    private static func enqueue(_ shortcut: Shortcut, in chrome: NSRunningApplication) {
+    /// Matches built-in media keys or standard F4 and F5 while preserving modified standard shortcuts.
+    private func shortcut(for event: CGEvent) -> Shortcut? {
+        let keyCode = Int(event.getIntegerValueField(.keyboardEventKeycode))
+        if let mapped = mappedShortcuts.first(where: { $0.mappedKeyCode == keyCode }) { return mapped }
+        let modifiers: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift]
+        guard event.flags.intersection(modifiers).isEmpty else { return nil }
+        return Self.shortcuts.first { $0.standardKeyCode == keyCode }
+    }
+
+    /// Accepts one browser shortcut at a time. Busy presses are discarded at the event tap.
+    private static func enqueue(_ shortcut: Shortcut, in browser: NSRunningApplication) {
         guard shortcutSlot.wait(timeout: .now()) == .success else { return }
         let deadline = DispatchTime.now() + .seconds(1)
         shortcutQueue.async {
             defer { shortcutSlot.signal() }
-            shortcut.run(chrome, deadline)
+            shortcut.run(browser, deadline)
         }
     }
 
-    /// Runs Chrome's own Duplicate Tab command in the focused regular or Incognito window.
-    private static func duplicateTab(in chrome: NSRunningApplication, before deadline: DispatchTime) {
-        let app = AXUIElementCreateApplication(chrome.processIdentifier)
+    /// Runs the browser's own Duplicate Tab command to retain the tab's browsing history.
+    private static func duplicateTab(in browser: NSRunningApplication, before deadline: DispatchTime) {
+        let app = AXUIElementCreateApplication(browser.processIdentifier)
         AXUIElementSetMessagingTimeout(app, 0.15)
         guard let menuBar = element(attribute(kAXMenuBarAttribute, of: app)) else { return }
         let commandTitles = ["Tab": "Duplicate Tab", "标签页": "复制标签", "分頁": "複製分頁"]
@@ -156,7 +183,7 @@ final class ChromeShortcuts {
                     attribute(kAXIdentifierAttribute, of: command) as? String == "commandDispatch:"
             }
             if let command, attribute(kAXEnabledAttribute, of: command) as? Bool == true,
-               chrome.isActive, DispatchTime.now() < deadline {
+               browser.isActive, DispatchTime.now() < deadline {
                 AXUIElementPerformAction(command, kAXPressAction as CFString)
             }
             return
@@ -167,25 +194,28 @@ final class ChromeShortcuts {
         attribute(kAXChildrenAttribute, of: item) as? [AXUIElement] ?? []
     }
 
-    /// Opens a fresh selection in the source browsing mode.
-    private static func openSelection(in chrome: NSRunningApplication, before deadline: DispatchTime) {
-        let app = AXUIElementCreateApplication(chrome.processIdentifier)
+    /// Opens a fresh selection in the source browsing mode, with a direct path for Chrome.
+    private static func openSelection(in browser: NSRunningApplication, before deadline: DispatchTime) {
+        let app = AXUIElementCreateApplication(browser.processIdentifier)
         AXUIElementSetMessagingTimeout(app, 0.15)
-        guard DispatchTime.now() < deadline, chrome.isActive,
+        guard DispatchTime.now() < deadline, browser.isActive,
+              let kind = Browser(rawValue: browser.bundleIdentifier ?? ""),
               let window = element(attribute(kAXFocusedWindowAttribute, of: app)),
               let selection = readSelection(in: app), DispatchTime.now() < deadline else { return }
 
-        let switches = directOpenSwitches(for: window, page: selection.area, app: app, before: deadline)
-        guard chrome.isActive, element(attribute(kAXFocusedWindowAttribute, of: app)) == window,
+        let switches = kind == .chrome ?
+            directOpenSwitches(for: window, page: selection.area, app: app, before: deadline) : nil
+        guard browser.isActive, element(attribute(kAXFocusedWindowAttribute, of: app)) == window,
               DispatchTime.now() < deadline else { return }
         if let switches {
             // Chrome accepts "? <terms>" as a search using the selected profile's engine.
             let argument = webAddress(in: selection.text)?.absoluteString ?? "? " + selection.text
-            if ChromeOpenRequest.send(argument, switches: switches, to: chrome, before: deadline) {
+            if ChromeOpenRequest.send(argument, switches: switches, to: browser, before: deadline) {
                 return
             }
         }
-        submitInWindow(selection.text, window: window, app: app, chrome: chrome, before: deadline)
+        submitInWindow(selection.text, window: window, app: app, browser: browser,
+                       addressBarClasses: kind.addressBarClasses, before: deadline)
     }
 
     /// Opens directly when the running Chrome instance can receive the request in the source mode.
@@ -230,16 +260,18 @@ final class ChromeShortcuts {
         }
     }
 
-    /// Uses the source window's own address bar so Chrome keeps its mode and search settings.
+    /// Uses the source window's own address bar to keep its browsing mode and search settings.
     private static func submitInWindow(_ text: String, window: AXUIElement, app: AXUIElement,
-                                       chrome: NSRunningApplication, before deadline: DispatchTime) {
-        guard DispatchTime.now() < deadline, postKey(kVK_ANSI_L, flags: .maskCommand, to: chrome) else { return }
-        while chrome.isActive && DispatchTime.now() < deadline {
+                                       browser: NSRunningApplication, addressBarClasses: Set<String>,
+                                       before deadline: DispatchTime) {
+        guard DispatchTime.now() < deadline, postKey(kVK_ANSI_L, flags: .maskCommand, to: browser) else { return }
+        while browser.isActive && DispatchTime.now() < deadline {
             guard element(attribute(kAXFocusedWindowAttribute, of: app)) == window else { return }
             if let field = element(attribute(kAXFocusedUIElementAttribute, of: app)),
                let classes = attribute("AXDOMClassList", of: field) as? [String],
-               classes.contains("OmniboxViewViews"), enclosingArea(of: field) == window {
-                // AX writes bypass Chrome's protection for pasted script URLs.
+               !addressBarClasses.isDisjoint(with: classes),
+               enclosingArea(of: field) == window {
+                // Preserve the browser's protection for pasted script URLs when writing via AX.
                 let schemeText = text.components(separatedBy: .controlCharacters).joined().lowercased()
                 let input = schemeText.hasPrefix("javascript:") ? "? " + text :
                     webAddress(in: text)?.absoluteString ?? text
@@ -247,26 +279,26 @@ final class ChromeShortcuts {
                       AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, input as CFString) == .success,
                       element(attribute(kAXFocusedUIElementAttribute, of: app)) == field,
                       DispatchTime.now() < deadline else { return }
-                _ = postKey(kVK_Return, flags: .maskAlternate, to: chrome)
+                _ = postKey(kVK_Return, flags: .maskAlternate, to: browser)
                 return
             }
             Thread.sleep(forTimeInterval: 0.02)
         }
     }
 
-    /// Delivers an address-bar shortcut to the foreground Chrome process.
-    private static func postKey(_ key: Int, flags: CGEventFlags, to chrome: NSRunningApplication) -> Bool {
-        guard chrome.isActive,
+    /// Delivers an address-bar shortcut to the foreground browser process.
+    private static func postKey(_ key: Int, flags: CGEventFlags, to browser: NSRunningApplication) -> Bool {
+        guard browser.isActive,
               let down = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(key), keyDown: true),
               let up = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(key), keyDown: false) else { return false }
         down.flags = flags
         up.flags = flags
-        down.postToPid(chrome.processIdentifier)
-        up.postToPid(chrome.processIdentifier)
+        down.postToPid(browser.processIdentifier)
+        up.postToPid(browser.processIdentifier)
         return true
     }
 
-    /// Accepts a whole web address, including a bare domain, while leaving ordinary phrases to Chrome.
+    /// Accepts a whole web address, including a bare domain, while leaving ordinary phrases to the browser.
     static func webAddress(in text: String) -> URL? {
         guard text.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return nil }
         let explicit = text.lowercased().hasPrefix("https://") || text.lowercased().hasPrefix("http://")
