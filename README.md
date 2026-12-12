@@ -9,7 +9,7 @@ Fluor4me 是一款 macOS 菜单栏工具，可按应用切换功能键模式。�
 ## 功能
 
 - **按应用切换功能键**。在菜单栏给各个应用选择标准 F1–F12、亮度和音量等媒体键，或跟随默认模式。可以随前台应用自动切换，也可以设置为短按 Fn 切换当前应用或全局模式。
-- **按 F4 访问或搜索**。选中网址后在原窗口的新标签页打开，选中普通文字时使用当前浏览器配置的默认搜索引擎。
+- **按 F4 访问或搜索**。选中网址后在原窗口的新标签页打开，选中普通文字时使用当前浏览器配置的默认搜索引擎。Ego Lite 暂时无法提供网页焦点时，Fluor4me 会在当前窗口和标签页短暂重试。切换窗口或标签页会停止重试。
 - **按 F5 复制当前标签页**。副本留在原窗口并保留浏览历史，长按只复制一次。支持英文、简体中文和繁体中文的浏览器菜单。
 - **菜单栏管理**。查看当前模式，编辑规则，或暂停和恢复键盘管理。在「设置 → 通用」切换简体中文与英文，或启用登录时启动。
 
@@ -44,7 +44,7 @@ Fluor4me is a macOS menu bar utility that switches function-key modes per app. I
 ### Features
 
 - **Per-app function keys.** Use the menu bar to assign standard F1–F12, media keys such as brightness and volume, or the default mode to each app. Switch automatically with the active app, or configure a quick Fn tap to change the current app or global mode.
-- **Open or search with F4.** A selected address opens in a new tab in the same window. Selected text is searched with the current browser profile’s default search engine.
+- **Open or search with F4.** A selected address opens in a new tab in the same window. Selected text is searched with the current browser profile’s default search engine. If Ego Lite temporarily reports no focused element, Fluor4me retries briefly in the original tab. Switching tabs or windows stops the retry.
 - **Duplicate the current tab with F5.** The copy stays in the same window and keeps its browsing history. Holding F5 creates one copy. Supports English, Simplified Chinese, and Traditional Chinese browser menus.
 - **Menu bar controls.** See the active mode, edit rules, or pause and resume keyboard management. Use Settings → General to switch languages or enable launch at login.
 

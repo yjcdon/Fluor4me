@@ -201,7 +201,8 @@ final class BrowserShortcuts {
         guard DispatchTime.now() < deadline, browser.isActive,
               let kind = Browser(rawValue: browser.bundleIdentifier ?? ""),
               let window = element(attribute(kAXFocusedWindowAttribute, of: app)),
-              let selection = readSelection(in: app), DispatchTime.now() < deadline else { return }
+              let focused = selectionFocus(in: app, window: window, browser: browser, before: deadline),
+              let selection = readSelection(from: focused), DispatchTime.now() < deadline else { return }
 
         let switches = kind == .chrome ?
             directOpenSwitches(for: window, page: selection.area, app: app, before: deadline) : nil
@@ -309,10 +310,55 @@ final class BrowserShortcuts {
         return url
     }
 
+    /// Retries missing Ego Lite focus only while the original window and tab are active.
+    private static func selectionFocus(in app: AXUIElement, window: AXUIElement,
+                                       browser: NSRunningApplication, before deadline: DispatchTime) -> AXUIElement? {
+        if let focused = element(attribute(kAXFocusedUIElementAttribute, of: app)) { return focused }
+        guard browser.bundleIdentifier == Browser.egoLite.rawValue, browser.isActive, DispatchTime.now() < deadline,
+              let tab = prepareEgoPage(in: app, window: window, before: deadline) else { return nil }
+
+        while browser.isActive && DispatchTime.now() < deadline {
+            let focused = element(attribute(kAXFocusedUIElementAttribute, of: app))
+            guard element(attribute(kAXFocusedWindowAttribute, of: app)) == window,
+                  attribute(kAXValueAttribute, of: tab) as? Bool == true else { return nil }
+            if let focused { return focused }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        return nil
+    }
+
+    /// Requests Chromium's native and web accessibility roles, retaining only the selected tab.
+    private static func prepareEgoPage(in app: AXUIElement, window: AXUIElement,
+                                       before deadline: DispatchTime) -> AXUIElement? {
+        // Querying the app and web container roles can activate Chromium's lazy accessibility tree.
+        _ = attribute(kAXRoleAttribute, of: app)
+        var pending = [window]
+        var selectedTab: AXUIElement?
+        while let item = pending.popLast(), DispatchTime.now() < deadline {
+            switch attribute(kAXRoleAttribute, of: item) as? String {
+            case kAXWindowRole, kAXGroupRole, kAXSplitGroupRole, kAXScrollAreaRole:
+                pending.append(contentsOf: children(of: item))
+            case kAXTabGroupRole:
+                // Ego Lite exposes the active tab as a radio button with AXValue set.
+                for tab in children(of: item) {
+                    guard DispatchTime.now() < deadline else { return nil }
+                    if attribute(kAXRoleAttribute, of: tab) as? String == kAXRadioButtonRole,
+                       attribute(kAXValueAttribute, of: tab) as? Bool == true {
+                        selectedTab = tab
+                        break
+                    }
+                }
+            default:
+                // Stop at web roots. Only the actual focused element may supply a selection.
+                continue
+            }
+        }
+        return selectedTab
+    }
+
     /// Reads the focused element or its containing web area, excluding browser UI and secure fields.
-    private static func readSelection(in app: AXUIElement) -> (text: String, area: AXUIElement)? {
-        guard let focused = element(attribute(kAXFocusedUIElementAttribute, of: app)),
-              let area = enclosingArea(of: focused),
+    private static func readSelection(from focused: AXUIElement) -> (text: String, area: AXUIElement)? {
+        guard let area = enclosingArea(of: focused),
               attribute(kAXRoleAttribute, of: area) as? String == "AXWebArea" else { return nil }
         let role = attribute(kAXRoleAttribute, of: focused) as? String
         let target = role == kAXTextFieldRole || role == kAXTextAreaRole ? focused : area
