@@ -4,7 +4,7 @@
 
 Fluor4me 是一款 macOS 菜单栏工具，可按应用切换功能键模式。在 Google Chrome 和 Ego Lite 中，按 F4 访问选中的网址或搜索选中的文字，按 F5 复制当前标签页并保留浏览历史。
 
-[下载 Fluor4me 2.7.1](https://github.com/yjcdon/Fluor4me/releases/tag/v2.7.1) · [版本复盘](docs/versions/README.md)
+[下载 Fluor4me 2.7.2](https://github.com/yjcdon/Fluor4me/releases/tag/v2.7.2) · [版本复盘](docs/versions/README.md)
 
 ## 功能
 
@@ -39,7 +39,7 @@ Fluor4me 基于 Pierre Tacchi 的 [Fluor](https://github.com/Pyroh/Fluor)，功�
 
 Fluor4me is a macOS menu bar utility that switches function-key modes per app. In Google Chrome and Ego Lite, press F4 to open a selected address or search selected text. Press F5 to duplicate the current tab and keep its browsing history.
 
-[Download Fluor4me 2.7.1](https://github.com/yjcdon/Fluor4me/releases/tag/v2.7.1) · [Version history (Chinese)](docs/versions/README.md)
+[Download Fluor4me 2.7.2](https://github.com/yjcdon/Fluor4me/releases/tag/v2.7.2) · [Version history (Chinese)](docs/versions/README.md)
 
 ### Features
 
